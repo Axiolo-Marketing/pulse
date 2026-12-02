@@ -611,7 +611,7 @@ async def admin_authed(
 
 @pytest.fixture(scope="session")
 async def mcp_session_manager() -> AsyncIterator[None]:
-    """Run the FastMCP session manager exactly once for the test session.
+    """Run the MCPServer session manager exactly once for the test session.
 
     The MCP runtime is a singleton (``mcp_server.mcp.session_manager``)
     backed by an anyio task group. Starting it twice — e.g. once from

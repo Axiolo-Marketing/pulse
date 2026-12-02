@@ -580,7 +580,7 @@ File-upload responses include 7-day signed URLs.
 | Backend | FastAPI (Python 3.13), SQLModel ORM, asyncpg, Alembic |
 | Database | Self-hosted Postgres 16 |
 | Storage | Local disk under `settings.upload_dir`; per-tenant subdirs |
-| MCP | FastMCP, mounted at `/api/mcp/`, Bearer-key authed |
+| MCP | MCPServer (`mcp` 2.x), mounted at `/api/mcp/`, Bearer-key authed |
 | Dev orchestration | Docker Compose; `make dev` / `make test` / `make migrate` / `make seed-dev` |
 | Production hosting | Shared Debian VPS; nginx in front of `pulse-api.service` |
 | Production builds | `git pull` + `uv sync` + `npm ci && npm run build` on the VPS via Ansible |
@@ -591,7 +591,7 @@ File-upload responses include 7-day signed URLs.
 - `fastapi`, `uvicorn`, `sqlmodel`, `sqlalchemy[asyncio]`, `asyncpg`, `alembic`
 - `pydantic-settings`, `python-multipart`, `itsdangerous`, `argon2-cffi`
 - `httpx` (OAuth + tests), `slowapi` (rate limiting), `cryptography` (Fernet)
-- `fastmcp` (MCP server)
+- `mcp` 2.x (MCP server)
 - Test: `pytest`, `pytest-asyncio`, `respx`, `freezegun`
 
 ### Dependencies (frontend, see `package.json`)

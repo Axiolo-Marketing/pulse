@@ -1,6 +1,6 @@
 """``PulseTokenVerifier`` — unifies API keys + OAuth tokens for the RS.
 
-The MCP endpoint runs in resource-server mode (PR 2). FastMCP's
+The MCP endpoint runs in resource-server mode (PR 2). MCPServer's
 ``RequireAuthMiddleware`` calls ``verify_token`` on the bearer string and
 admits the request iff it returns an ``AccessToken``. Two credential
 shapes converge here:
@@ -41,7 +41,7 @@ API_KEY_CLIENT_ID = "pulse-api-key"
 async def _admin_session() -> AsyncIterator[AsyncSession]:
     """Open a short-lived ``pulse_admin`` session for key resolution.
 
-    The verifier runs outside FastAPI DI (FastMCP's middleware calls it),
+    The verifier runs outside FastAPI DI (MCPServer's middleware calls it),
     so it owns its own session. Tests monkeypatch this to bind through
     the rolled-back test connection.
     """
@@ -133,5 +133,5 @@ class PulseTokenVerifier(TokenVerifier):
             return None
 
 
-# Module-level singleton — PR 2 passes this to FastMCP as token_verifier.
+# Module-level singleton — PR 2 passes this to MCPServer as token_verifier.
 verifier = PulseTokenVerifier()

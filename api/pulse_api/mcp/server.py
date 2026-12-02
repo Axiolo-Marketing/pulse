@@ -1,8 +1,8 @@
-"""FastMCP server + resource-server auth wiring.
+"""MCPServer + resource-server auth wiring.
 
 The MCP server runs as a Starlette sub-app mounted under `/api/mcp` on
 the main FastAPI app, in OAuth 2.1 **resource-server mode**: the
-``FastMCP(...)`` constructor receives ``token_verifier`` +
+``MCPServer(...)`` constructor receives ``token_verifier`` +
 ``auth=AuthSettings(...)`` (but NOT ``auth_server_provider`` — the
 authorization-server routes are mounted separately at the domain root in
 ``pulse_api.mcp.oauth.routes``). That makes ``streamable_http_app()``:
@@ -23,21 +23,23 @@ re-checks org membership on every request. Tools therefore no longer
 re-parse the header; ``authenticate_request`` reads the already-validated
 principal off the context.
 
-The session-management lifespan that FastMCP needs is installed on the
+The session-management lifespan that MCPServer needs is installed on the
 main FastAPI app in `pulse_api.main` — we expose `mcp_app` (a Starlette
-ASGI app) and `lifespan` (the FastMCP session manager runner) for that
+ASGI app) and `lifespan` (the MCPServer session manager runner) for that
 hookup.
 """
 from __future__ import annotations
 
+import math
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING
 
 from mcp.server.auth.middleware.auth_context import get_access_token
 from mcp.server.auth.settings import AuthSettings
-from mcp.server.fastmcp import FastMCP
-from mcp.server.fastmcp.server import Context
+from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.context import Context
+from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -52,13 +54,14 @@ if TYPE_CHECKING:
     from starlette.applications import Starlette
 
 
-class MCPAuthError(Exception):
+class MCPAuthError(ToolError):
     """Authentication failure raised from inside a tool.
 
-    FastMCP converts any exception raised inside a tool into a tool-error
-    response with the exception's message. That's the shape an MCP client
-    expects for "you can't call this tool" — the JSON-RPC envelope still
-    succeeds; the tool result carries `isError=True`.
+    A ``ToolError`` becomes a tool-error response carrying the exception's
+    message. That's the shape an MCP client expects for "you can't call this
+    tool" — the JSON-RPC envelope still succeeds; the tool result carries
+    `isError=True`. (In mcp 2.x any other exception type is treated as a
+    crash and the client sees only "Error executing tool <name>".)
     """
 
 
@@ -127,7 +130,7 @@ async def authenticate_request(ctx: Context) -> tuple[User, str]:
     OAuth grant.
 
     Args:
-        ctx: The FastMCP tool-call context (unused — kept for signature
+        ctx: The MCPServer tool-call context (unused — kept for signature
             stability and because the contextvar is request-scoped).
 
     Returns:
@@ -156,13 +159,9 @@ async def authenticate_request(ctx: Context) -> tuple[User, str]:
     return user, str(org_id)
 
 
-# ── FastMCP instance ──────────────────────────────────────────────────────
+# ── MCPServer instance ────────────────────────────────────────────────────
 
-# Stateless HTTP + JSON responses: no session continuation between tool
-# calls (every call re-authenticates), and the response is a single
-# JSON-RPC object instead of an SSE stream. Matches the call-and-return
-# shape of every tool below — there's nothing to stream.
-# DNS-rebinding protection. FastMCP refuses requests whose Host header
+# DNS-rebinding protection. MCPServer refuses requests whose Host header
 # isn't in this list (default is empty → everything rejected). We accept:
 #   • localhost variants for local dev (Docker maps 58000)
 #   • the frontend's canonical host derived from frontend_base_url
@@ -191,19 +190,12 @@ def _allowed_hosts() -> list[str]:
     return hosts
 
 
-mcp = FastMCP(
+mcp = MCPServer(
     "pulse",
     instructions=(
         "Pulse engagement-management tools. Drive client engagements, "
         "decks, and attachments via the same admin surface the web UI uses."
     ),
-    stateless_http=True,
-    json_response=True,
-    # FastMCP defaults its route to "/mcp" inside the streamable_http_app.
-    # We mount the whole sub-app at "/api/mcp" so collapsing this to "/"
-    # gives the real route `/api/mcp/` (not `/api/mcp/mcp`); the advertised
-    # `/api/mcp` is rewritten to it by `MCPEndpointMiddleware`.
-    streamable_http_path="/",
     # Resource-server mode: validate every bearer token through `verifier`
     # (API key OR OAuth grant). Passing `auth` (but NOT auth_server_provider)
     # makes streamable_http_app() wrap the endpoint in RequireAuthMiddleware
@@ -218,15 +210,11 @@ mcp = FastMCP(
         issuer_url=app_settings.mcp_issuer_base,
         resource_server_url=app_settings.mcp_resource_url,
         required_scopes=["mcp"],
-    ),
-    transport_security=TransportSecuritySettings(
-        enable_dns_rebinding_protection=True,
-        allowed_hosts=_allowed_hosts(),
-        # Origin is only checked when present. MCP clients (Claude Code,
-        # the SDK's streamable_http_client) don't send Origin by default,
-        # so an empty allowlist is fine — bearer auth is the real gate.
-        # Browser-MCP clients can add their domain here if needed.
-        allowed_origins=[],
+        # Our verifier enforces the audience itself (OAuth grants must be
+        # bound to `mcp_resource_url`; API keys are org-scoped, not
+        # resource-bound), so the SDK's extra resource check stays off.
+        # Explicit, to silence mcp 2's "will default to True in 3.0" warning.
+        validate_token_resource=False,
     ),
 )
 
@@ -242,12 +230,40 @@ mcp = FastMCP(
 # break legacy `pulse_<key>` callers, which always send their credential.
 from pulse_api.mcp import tools as _tools  # noqa: E402, F401
 
-mcp_app: Starlette = mcp.streamable_http_app()
+# In mcp 2.x the transport options moved from the constructor to
+# `streamable_http_app()`.
+#   • stateless_http + json_response: no session continuation between tool
+#     calls (every call re-authenticates), and the response is a single
+#     JSON-RPC object instead of an SSE stream. Matches the call-and-return
+#     shape of every tool — there's nothing to stream.
+#   • streamable_http_path="/": the whole sub-app is mounted at "/api/mcp",
+#     so the real route is `/api/mcp/` (not `/api/mcp/mcp`); the advertised
+#     `/api/mcp` is rewritten to it by `MCPEndpointMiddleware`.
+#   • DNS-rebinding protection against `_allowed_hosts()`. Origin is only
+#     checked when present; MCP clients (Claude Code, the SDK's
+#     streamable_http_client) don't send Origin by default, so an empty
+#     allowlist is fine — bearer auth is the real gate.
+#   • max_request_body_size: mcp 2.x caps request bodies at 4 MiB by default
+#     (1.x had no cap). `pulse_upload_attachment` sends base64 (~4/3 of the
+#     file) inside JSON, so size the cap from `max_upload_bytes` plus 1 MiB of
+#     headroom for the JSON envelope; the tool still enforces its own limit.
+mcp_app: Starlette = mcp.streamable_http_app(
+    streamable_http_path="/",
+    max_request_body_size=math.ceil(app_settings.max_upload_bytes * 4 / 3)
+    + 1_048_576,
+    stateless_http=True,
+    json_response=True,
+    transport_security=TransportSecuritySettings(
+        enable_dns_rebinding_protection=True,
+        allowed_hosts=_allowed_hosts(),
+        allowed_origins=[],
+    ),
+)
 
 
 @asynccontextmanager
 async def lifespan(_app) -> AsyncIterator[None]:  # type: ignore[no-untyped-def]
-    """Run FastMCP's session manager for the lifetime of the host app.
+    """Run MCPServer's session manager for the lifetime of the host app.
 
     The main FastAPI app installs this as its lifespan so the MCP
     session manager's `anyio` task group is alive while requests flow.

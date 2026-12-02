@@ -48,9 +48,10 @@ the REST route.
 from __future__ import annotations
 
 import base64
-from typing import Any
+from typing import Any, Literal
 
-from mcp.server.fastmcp.server import Context
+from mcp.server.mcpserver.context import Context
+from mcp.server.mcpserver.exceptions import ToolError
 
 from pulse_api import reactive, storage
 from pulse_api import templates as templates_service
@@ -123,7 +124,7 @@ async def pulse_get_engagement(
     async with _open_member_session(org_id) as session:
         engagement = await engagements_repo.get_by_id(session, engagement_id)
         if engagement is None:
-            raise ValueError("engagement not found")
+            raise ToolError("engagement not found")
         return {
             "engagement": engagement,
             "recipients": await recipients_repo.list_for_engagement(
@@ -174,7 +175,7 @@ async def pulse_create_engagement(
                     template_id=template_id,
                 )
             except templates_service.TemplateError as exc:
-                raise ValueError(exc.message) from exc
+                raise ToolError(exc.message) from exc
             audit_meta = {"template_id": template_id, "cards": copied}
         else:
             row = await engagements_repo.create_engagement(
@@ -239,13 +240,13 @@ async def pulse_update_engagement(
             if not already_enabled and not await reactive.ensure_org_allowed(
                 session, org_id
             ):
-                raise ValueError(
+                raise ToolError(
                     "reactive cards are not enabled for this organization — "
                     "ask an Axiolo admin to turn them on first"
                 )
         row = await engagements_repo.update_engagement(session, engagement_id, fields)
         if row is None:
-            raise ValueError("engagement not found")
+            raise ToolError("engagement not found")
         await record_audit(
             session,
             org_id=org_id,
@@ -279,7 +280,7 @@ async def pulse_list_recipients(
     _, org_id = await authenticate_request(ctx)
     async with _open_member_session(org_id) as session:
         if await engagements_repo.get_by_id(session, engagement_id) is None:
-            raise ValueError("engagement not found")
+            raise ToolError("engagement not found")
         return await recipients_repo.list_for_engagement(session, engagement_id)
 
 
@@ -305,19 +306,19 @@ async def pulse_add_recipient(
     async with _open_member_session(org_id) as session:
         engagement = await engagements_repo.get_by_id(session, engagement_id)
         if engagement is None:
-            raise ValueError("engagement not found")
+            raise ToolError("engagement not found")
         clean = email.strip()
         if await recipients_repo.email_exists(
             session, engagement_id=engagement_id, email=clean
         ):
-            raise ValueError("recipient already added")
+            raise ToolError("recipient already added")
         # Check before writing anything: failing after the add committed
         # would report an error for a recipient that now exists, and a
         # retry would then hit "recipient already added".
         if send_invite and not await cards_repo.list_for_engagement(
             session, engagement_id
         ):
-            raise ValueError(
+            raise ToolError(
                 "the deck has no cards yet, so there's nothing to invite "
                 "anyone to — add a card first, or add the recipient with "
                 "send_invite=false"
@@ -330,7 +331,7 @@ async def pulse_add_recipient(
             name=(name.strip() or None) if name else None,
         )
         if row is None:
-            raise ValueError("could not add recipient")
+            raise ToolError("could not add recipient")
         await contacts_repo.upsert(
             session,
             org_id=org_id,
@@ -381,7 +382,7 @@ async def pulse_delete_engagement(
         )
         deleted = await engagements_repo.delete_engagement(session, engagement_id)
         if not deleted:
-            raise ValueError("engagement not found")
+            raise ToolError("engagement not found")
         await record_audit(
             session,
             org_id=org_id,
@@ -419,12 +420,12 @@ async def pulse_import_deck(
     user, org_id = await authenticate_request(ctx)
     async with _open_member_session(org_id) as session:
         if (await engagements_repo.get_by_id(session, engagement_id)) is None:
-            raise ValueError("engagement not found")
+            raise ToolError("engagement not found")
         try:
             parsed = parse_markdown(markdown)
         except CardImportError as exc:
             detail = "\n".join(exc.errors) if exc.errors else str(exc)
-            raise ValueError(detail) from exc
+            raise ToolError(detail) from exc
 
         replaced: list[str] = []
         upload_paths: list[str] = []
@@ -441,7 +442,7 @@ async def pulse_import_deck(
                 **card.to_create_kwargs(),
             )
             if row is None:
-                raise ValueError(f"failed to insert card {card.title!r}")
+                raise ToolError(f"failed to insert card {card.title!r}")
             created.append(row)
         await record_audit(
             session,
@@ -460,6 +461,24 @@ async def pulse_import_deck(
     return {"created": created, "replaced": len(replaced)}
 
 
+# Card types an operator may create. Source of truth: the REST
+# `CreateCardRequest.response_type` pattern (routes/admin_api.py) and
+# `card_import.VALID_TYPES`. `grid` also passes the DB CHECK but only comes
+# from page-block sync, never from card creation. A Literal puts the values in
+# the tool's input schema and turns a bad value into a readable validation
+# error (mcp 2.x hides DB IntegrityErrors from the model).
+ResponseType = Literal[
+    "confirm-edit",
+    "single-select",
+    "multi-select",
+    "short-text",
+    "long-text",
+    "file-upload",
+    "document-link",
+    "contact-share",
+]
+
+
 @mcp.tool(
     name="pulse_add_card",
     description=(
@@ -475,7 +494,7 @@ async def pulse_add_card(
     title: str,
     context: str,
     question: str,
-    response_type: str,
+    response_type: ResponseType,
     options: list[str] | None = None,
     default_value: str | None = None,
     skip_allowed: bool = True,
@@ -483,10 +502,10 @@ async def pulse_add_card(
 ) -> dict[str, Any]:
     user, org_id = await authenticate_request(ctx)
     if err := select_options_error(response_type, options):
-        raise ValueError(err)
+        raise ToolError(err)
     async with _open_member_session(org_id) as session:
         if (await engagements_repo.get_by_id(session, engagement_id)) is None:
-            raise ValueError("engagement not found")
+            raise ToolError("engagement not found")
         row = await cards_repo.create_card(
             session,
             engagement_id=engagement_id,
@@ -502,7 +521,7 @@ async def pulse_add_card(
             org_id=org_id,
         )
         if row is None:
-            raise ValueError("card creation failed")
+            raise ToolError("card creation failed")
         await record_audit(
             session,
             org_id=org_id,
@@ -562,12 +581,12 @@ async def pulse_update_card(
         if "options" in fields:
             current = await cards_repo.update_card(session, card_id, {})
             if current is None:
-                raise ValueError("card not found")
+                raise ToolError("card not found")
             if err := select_options_error(current["response_type"], fields["options"]):
-                raise ValueError(err)
+                raise ToolError(err)
         row = await cards_repo.update_card(session, card_id, fields)
         if row is None:
-            raise ValueError("card not found")
+            raise ToolError("card not found")
         await record_audit(
             session,
             org_id=org_id,
@@ -598,7 +617,7 @@ async def pulse_delete_card(
         snapshot_title = await cards_repo.peek_title(session, card_id)
         deleted = await cards_repo.delete_card(session, card_id)
         if not deleted:
-            raise ValueError("card not found")
+            raise ToolError("card not found")
         await record_audit(
             session,
             org_id=org_id,
@@ -634,14 +653,14 @@ async def pulse_upload_attachment(
     try:
         content = base64.b64decode(content_base64, validate=True)
     except (ValueError, base64.binascii.Error) as exc:
-        raise ValueError("invalid base64 payload") from exc
+        raise ToolError("invalid base64 payload") from exc
 
     if len(content) == 0:
-        raise ValueError("empty file")
+        raise ToolError("empty file")
     if len(content) > settings.max_upload_bytes:
         # Guard runs BEFORE build_attachment_path / write_upload — never
         # write the file to disk only to delete it after a size check.
-        raise ValueError(
+        raise ToolError(
             f"file too large: {len(content)} bytes exceeds limit of "
             f"{settings.max_upload_bytes} bytes"
         )
@@ -649,7 +668,7 @@ async def pulse_upload_attachment(
     try:
         relative_path, mime_type = storage.build_attachment_path(filename)
     except storage.StoragePathError as exc:
-        raise ValueError(str(exc)) from exc
+        raise ToolError(str(exc)) from exc
 
     storage.write_upload(relative_path=relative_path, content=content)
     return {"path": relative_path, "mime_type": mime_type}
@@ -688,7 +707,7 @@ async def pulse_get_template(ctx: Context, template_id: str) -> dict[str, Any]:
     async with _open_member_session(org_id) as session:
         row = await templates_repo.get(session, template_id)
         if row is None:
-            raise ValueError("template not found")
+            raise ToolError("template not found")
         return row
 
 
@@ -719,7 +738,7 @@ async def pulse_save_template(
         try:
             if template_id is None:
                 if name is None:
-                    raise ValueError("name is required to create a template")
+                    raise ToolError("name is required to create a template")
                 row = await templates_service.save_template(
                     session,
                     org_id=org_id,
@@ -742,6 +761,6 @@ async def pulse_save_template(
                     fields=fields,
                 )
         except templates_service.TemplateError as exc:
-            raise ValueError(exc.message) from exc
+            raise ToolError(exc.message) from exc
         await session.commit()
         return row

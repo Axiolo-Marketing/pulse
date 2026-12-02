@@ -74,7 +74,7 @@ def _epoch(value) -> int:  # type: ignore[no-untyped-def]
 class PulseAuthorizationCode(AuthorizationCode):
     """``AuthorizationCode`` subclass carrying the resolved ``org_id``.
 
-    The SDK protocol allows subclasses to add fields (FastMCP never
+    The SDK protocol allows subclasses to add fields (MCPServer never
     serializes them externally). We carry ``org_id`` so
     ``exchange_authorization_code`` can bind the issued grant to the org
     the operator approved without a second lookup.
@@ -104,6 +104,18 @@ async def _admin_session() -> AsyncIterator[AsyncSession]:
 def _client_to_info(client) -> OAuthClientInformationFull:
     """Map an ``OAuthClient`` row to the SDK's client-info model.
 
+    The returned client is always presented to the SDK as public
+    (``token_endpoint_auth_method="none"``), whatever the stored column says.
+    Pulse keeps only ``secret_hash`` and never re-surfaces a secret, so
+    ``client_secret`` is ``None``. mcp 1.x skipped the secret check when the
+    stored secret was ``None``; mcp 2.x raises ``invalid_client`` for any
+    non-``none`` method without a secret, which would reject every
+    ``/token`` and ``/revoke`` call from clients (Claude registers with
+    ``client_secret_post``) already in the table. Presenting them as public
+    keeps the 1.x behavior exactly: PKCE S256 plus redirect_uri matching
+    protect the code exchange, and a secret sent by the client is ignored.
+    The stored column, the DCR response and the AS metadata are unchanged.
+
     Args:
         client: The persisted ``OAuthClient`` row.
 
@@ -112,11 +124,11 @@ def _client_to_info(client) -> OAuthClientInformationFull:
     """
     return OAuthClientInformationFull(
         client_id=client.client_id,
-        client_secret=None,  # public client; secret never re-surfaced
+        client_secret=None,  # hash-only storage; secret never re-surfaced
         redirect_uris=list(client.redirect_uris),
         grant_types=list(client.grant_types),
         response_types=list(client.response_types),
-        token_endpoint_auth_method=client.token_endpoint_auth_method,
+        token_endpoint_auth_method="none",
         client_name=client.client_name,
         scope=client.scope,
     )
@@ -146,10 +158,10 @@ class PulseOAuthProvider(
     ) -> None:
         """Persist a Dynamic Client Registration request.
 
-        Claude Desktop registers a public client
-        (``token_endpoint_auth_method = "none"``). If a confidential
-        client ever registers with a secret, hash it before storing —
-        the plaintext secret is never persisted.
+        Claude registers with ``client_secret_post`` (the SDK default when
+        the method is omitted) and receives a secret in the DCR response.
+        The secret is hashed before storing — the plaintext is never
+        persisted — and is not verified later (see ``_client_to_info``).
 
         Args:
             client_info: The fully-populated client info the SDK

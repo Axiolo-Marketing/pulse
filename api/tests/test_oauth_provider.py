@@ -430,7 +430,9 @@ async def test_register_client_without_client_id_raises(
     """DCR with a missing client_id is rejected as invalid metadata."""
     from mcp.server.auth.provider import RegistrationError
 
-    info = OAuthClientInformationFull(
+    # mcp 2.x requires `client_id` on the model; `model_construct` skips
+    # validation so the provider's own guard is still exercised.
+    info = OAuthClientInformationFull.model_construct(
         client_id=None,
         redirect_uris=["https://claude.ai/api/mcp/auth_callback"],
         grant_types=["authorization_code", "refresh_token"],

@@ -767,3 +767,112 @@ async def test_removed_membership_mcp_401(
     )
     await db.flush()
     assert await _mcp_call_status(oauth_client, bearer=access) == 401
+
+
+# ── confidential-method clients (what Claude actually registers) ─────────────
+#
+# Claude's DCR omits ``token_endpoint_auth_method``, so the SDK defaults it to
+# ``client_secret_post`` and returns a secret. Pulse stores only a hash and does
+# not verify the secret later (mcp 1.x behavior, kept via ``_client_to_info``).
+
+
+async def _register_confidential(
+    c: AsyncClient, *, explicit_method: bool
+) -> tuple[str, str | None]:
+    body: dict[str, Any] = {
+        "redirect_uris": [REDIRECT_URI],
+        "grant_types": ["authorization_code", "refresh_token"],
+        "response_types": ["code"],
+        "client_name": "Claude",
+        "scope": "mcp",
+    }
+    if explicit_method:
+        body["token_endpoint_auth_method"] = "client_secret_post"
+    resp = await c.post("/register", json=body)
+    assert resp.status_code == 201, resp.text
+    info = resp.json()
+    assert info["token_endpoint_auth_method"] == "client_secret_post"
+    assert info.get("client_secret")
+    return info["client_id"], info["client_secret"]
+
+
+async def _confidential_flow(
+    oauth_client: AsyncClient,
+    seed_admin_user: dict[str, str],
+    *,
+    explicit_method: bool,
+    send_secret: bool,
+) -> None:
+    client_id, secret = await _register_confidential(
+        oauth_client, explicit_method=explicit_method
+    )
+    cred = {"client_id": client_id}
+    if send_secret:
+        cred["client_secret"] = secret or ""
+    verifier, challenge = _pkce_pair()
+    code = await _approve_and_get_code(
+        oauth_client,
+        seed_admin_user=seed_admin_user,
+        client_id=client_id,
+        challenge=challenge,
+    )
+    token = await oauth_client.post(
+        "/token",
+        data={
+            "grant_type": "authorization_code",
+            **cred,
+            "code": code,
+            "redirect_uri": REDIRECT_URI,
+            "code_verifier": verifier,
+            "resource": settings.mcp_resource_url,
+        },
+    )
+    assert token.status_code == 200, token.text
+    tokens = token.json()
+    oauth_client.cookies.clear()
+
+    refreshed = await oauth_client.post(
+        "/token",
+        data={
+            "grant_type": "refresh_token",
+            **cred,
+            "refresh_token": tokens["refresh_token"],
+            "resource": settings.mcp_resource_url,
+            "scope": "mcp",
+        },
+    )
+    assert refreshed.status_code == 200, refreshed.text
+    new = refreshed.json()
+    assert new["refresh_token"] != tokens["refresh_token"]
+
+    result = await _tools_call(oauth_client, bearer=new["access_token"])
+    assert result["result"].get("isError") is not True, result
+
+    revoked = await oauth_client.post(
+        "/revoke",
+        data={"token": new["access_token"], **cred, "client_secret": cred.get("client_secret", "")},
+    )
+    assert revoked.status_code == 200, revoked.text
+    assert await _mcp_call_status(oauth_client, bearer=new["access_token"]) == 401
+
+
+async def test_default_method_client_with_secret_full_flow(
+    oauth_client: AsyncClient,
+    db: AsyncSession,
+    seed_admin_user: dict[str, str],
+) -> None:
+    """DCR without a method (-> client_secret_post), secret sent: all 200."""
+    await _confidential_flow(
+        oauth_client, seed_admin_user, explicit_method=False, send_secret=True
+    )
+
+
+async def test_client_secret_post_without_secret_still_works(
+    oauth_client: AsyncClient,
+    db: AsyncSession,
+    seed_admin_user: dict[str, str],
+) -> None:
+    """The secret is not verified (same as mcp 1.x): omitting it still works."""
+    await _confidential_flow(
+        oauth_client, seed_admin_user, explicit_method=True, send_secret=False
+    )

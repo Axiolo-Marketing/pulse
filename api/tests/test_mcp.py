@@ -20,7 +20,7 @@ Wire protocol: stateless HTTP, no session-id continuation. Each test
 sends a single JSON-RPC POST per tool call.
 
 Test infra notes:
-  • FastMCP's streamable-HTTP transport needs `mcp.session_manager.run()`
+  • MCPServer's streamable-HTTP transport needs `mcp.session_manager.run()`
     active while the test's HTTP client is alive. We enter that context
     manager once per test via the `mcp_runtime` fixture.
   • Tools open admin DB sessions via `_open_admin_session`. We monkeypatch
@@ -59,6 +59,12 @@ MCP_HEADERS = {
     "Accept": "application/json, text/event-stream",
     "Content-Type": "application/json",
 }
+# 2026-07-28 protocol: no `initialize` handshake, every request is
+# self-contained and carries a `_meta` envelope plus routing headers.
+MODERN_VERSION = "2026-07-28"
+_META_VERSION = "io.modelcontextprotocol/protocolVersion"
+_META_CAPS = "io.modelcontextprotocol/clientCapabilities"
+_META_INFO = "io.modelcontextprotocol/clientInfo"
 
 
 # ── Fixtures ─────────────────────────────────────────────────────────────
@@ -255,14 +261,14 @@ def _tool_call_payload(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
 def _structured(result: dict[str, Any]) -> Any:
     """Pull the structured content out of a tools/call result.
 
-    FastMCP returns both `content` (text-rendered) and `structuredContent`
+    MCPServer returns both `content` (text-rendered) and `structuredContent`
     (the original Python return value, JSON-serialized). We assert against
     the structured form because it's what the SDK exposes to model
     clients.
     """
     sc = result["result"].get("structuredContent")
     assert sc is not None, f"no structuredContent in result: {result}"
-    # FastMCP wraps non-dict returns under {"result": ...}; dicts are
+    # MCPServer wraps non-dict returns under {"result": ...}; dicts are
     # passed through as-is. Detect by checking for the wrapper key.
     return sc.get("result", sc)
 
@@ -497,20 +503,155 @@ async def test_bad_request_logged_once_and_ok_not_logged(
     assert ok.status_code == 200
     assert events == []
 
+    # In mcp 2.x a version outside the legacy handshake set is routed to the
+    # per-request ("modern") path, which validates the `_meta` envelope first.
+    # Send a well-formed envelope so the rejection is the version one.
     bad = await _mcp_post(
         mcp_client,
         "tools/list",
+        {"_meta": {_META_VERSION: "1999-01-01", _META_CAPS: {}}},
         api_key=raw,
         path="/api/mcp",
-        extra_headers={"MCP-Protocol-Version": "2026-07-28"},
+        extra_headers={
+            "MCP-Protocol-Version": "1999-01-01",
+            "Mcp-Method": "tools/list",
+        },
     )
     assert bad.status_code == 400
     assert len(events) == 1
     name, kw = events[0]
     assert name == "mcp.bad_request"
-    assert kw["protocol_version"] == "2026-07-28"
+    assert kw["protocol_version"] == "1999-01-01"
     assert kw["method"] == "POST"
     assert "Unsupported protocol version" in kw["detail"]
+
+
+async def _modern_post(
+    mcp_client: AsyncClient,
+    method: str,
+    params: dict[str, Any] | None = None,
+    *,
+    api_key: str,
+    path: str = "/api/mcp",
+):
+    """POST one self-contained 2026-07-28 request (what Claude's connector sends)."""
+    body_params = dict(params or {})
+    body_params["_meta"] = {
+        _META_VERSION: MODERN_VERSION,
+        _META_CAPS: {},
+        _META_INFO: {"name": "pytest", "version": "0"},
+    }
+    headers = {
+        "MCP-Protocol-Version": MODERN_VERSION,
+        "Mcp-Method": method,
+    }
+    if method == "tools/call":
+        headers["Mcp-Name"] = body_params["name"]
+    return await _mcp_post(
+        mcp_client,
+        method,
+        body_params,
+        api_key=api_key,
+        path=path,
+        extra_headers=headers,
+    )
+
+
+# 2026-07-28 request: authenticated tools/list + tools/call are served (no 400).
+@pytest.mark.parametrize("path", ["/api/mcp", "/api/mcp/"])
+async def test_modern_protocol_list_and_call(
+    mcp_client: AsyncClient,
+    db: AsyncSession,
+    seed_admin_user: dict[str, str],
+    path: str,
+) -> None:
+    raw = await _insert_admin_key(
+        db, user_id=seed_admin_user["id"], org_id=seed_admin_user["org_id"]
+    )
+
+    listed = await _modern_post(mcp_client, "tools/list", api_key=raw, path=path)
+    assert listed.status_code == 200, listed.text
+    names = {t["name"] for t in listed.json()["result"]["tools"]}
+    assert "pulse_list_engagements" in names
+    assert len(names) == 15
+
+    called = await _modern_post(
+        mcp_client,
+        "tools/call",
+        _tool_call_payload("pulse_list_engagements", {}),
+        api_key=raw,
+        path=path,
+    )
+    assert called.status_code == 200, called.text
+    result = called.json()["result"]
+    assert result.get("isError") in (None, False)
+    assert result["structuredContent"] is not None
+
+
+async def test_modern_protocol_requires_auth(mcp_client: AsyncClient) -> None:
+    """A 2026-07-28 request without a credential still 401s with discovery."""
+    r = await _mcp_post(
+        mcp_client,
+        "tools/list",
+        {
+            "_meta": {_META_VERSION: MODERN_VERSION, _META_CAPS: {}},
+        },
+        path="/api/mcp",
+        extra_headers={
+            "MCP-Protocol-Version": MODERN_VERSION,
+            "Mcp-Method": "tools/list",
+        },
+    )
+    assert r.status_code == 401
+    assert "resource_metadata=" in r.headers["www-authenticate"]
+
+
+# Legacy handshake (Claude Code, Claude Desktop, older SDKs) keeps working:
+# initialize -> notifications/initialized -> tools/list.
+async def test_legacy_initialize_flow(
+    mcp_client: AsyncClient,
+    db: AsyncSession,
+    seed_admin_user: dict[str, str],
+) -> None:
+    raw = await _insert_admin_key(
+        db, user_id=seed_admin_user["id"], org_id=seed_admin_user["org_id"]
+    )
+    legacy = {"MCP-Protocol-Version": "2025-06-18"}
+
+    init = await _mcp_post(
+        mcp_client,
+        "initialize",
+        {
+            "protocolVersion": "2025-06-18",
+            "capabilities": {},
+            "clientInfo": {"name": "pytest", "version": "0"},
+        },
+        api_key=raw,
+        path="/api/mcp",
+    )
+    assert init.status_code == 200, init.text
+    assert init.json()["result"]["serverInfo"]["name"] == "pulse"
+
+    notified = await mcp_client.post(
+        "/api/mcp",
+        json={"jsonrpc": "2.0", "method": "notifications/initialized"},
+        headers={
+            **MCP_HEADERS,
+            "Authorization": f"Bearer {raw}",
+            **legacy,
+        },
+    )
+    assert notified.status_code == 202
+
+    listed = await _mcp_post(
+        mcp_client,
+        "tools/list",
+        api_key=raw,
+        path="/api/mcp",
+        extra_headers=legacy,
+    )
+    assert listed.status_code == 200, listed.text
+    assert len(listed.json()["result"]["tools"]) == 15
 
 
 # 3. Missing Authorization header → HTTP 401 (RequireAuthMiddleware).
@@ -1373,3 +1514,73 @@ async def test_template_tool_errors(
     resp = await _call(mcp_client, raw, tool, args)
     assert resp["result"].get("isError") is True
     assert message in resp["result"]["content"][0]["text"]
+
+
+# Bodies over mcp 2.x's default 4 MiB cap must still reach the tool: a ~3.3 MB
+# file is ~4.4 MB of base64 JSON, under max_upload_bytes once decoded.
+async def test_upload_attachment_body_over_default_cap(
+    mcp_client: AsyncClient,
+    db: AsyncSession,
+    seed_admin_user: dict[str, str],
+) -> None:
+    raw = await _insert_admin_key(
+        db, user_id=seed_admin_user["id"], org_id=seed_admin_user["org_id"]
+    )
+    content = b"\x00" * 3_300_000
+    encoded = base64.b64encode(content).decode()
+    assert len(encoded) > 4 * 1024 * 1024
+    assert len(content) < settings.max_upload_bytes
+
+    resp = await _mcp_post(
+        mcp_client,
+        "tools/call",
+        _tool_call_payload(
+            "pulse_upload_attachment",
+            {"filename": "big.png", "content_base64": encoded},
+        ),
+        api_key=raw,
+    )
+    assert resp.status_code == 200, resp.text[:200]
+    body = resp.json()
+    assert body["result"].get("isError") is not True, body
+    assert _structured(body)["path"].startswith("attachments/")
+
+
+# `response_type` is a Literal: the schema lists the values and a bad one is a
+# readable validation error rather than a DB CHECK failure hidden by mcp 2.x.
+async def test_add_card_response_type_enum_and_bad_value(
+    mcp_client: AsyncClient,
+    db: AsyncSession,
+    seed_admin_user: dict[str, str],
+) -> None:
+    raw = await _insert_admin_key(
+        db, user_id=seed_admin_user["id"], org_id=seed_admin_user["org_id"]
+    )
+    listed = await _mcp_call(mcp_client, "tools/list", api_key=raw)
+    tool = next(
+        t for t in listed["result"]["tools"] if t["name"] == "pulse_add_card"
+    )
+    enum = tool["inputSchema"]["properties"]["response_type"]["enum"]
+    assert "confirm-edit" in enum and "contact-share" in enum
+    assert len(enum) == 8
+
+    resp = await _mcp_call(
+        mcp_client,
+        "tools/call",
+        _tool_call_payload(
+            "pulse_add_card",
+            {
+                "engagement_id": str(uuid.uuid4()),
+                "category": "c",
+                "title": "t",
+                "context": "x",
+                "question": "q",
+                "response_type": "bogus",
+            },
+        ),
+        api_key=raw,
+    )
+    assert resp["result"]["isError"] is True
+    text_out = resp["result"]["content"][0]["text"]
+    assert text_out != "Error executing tool pulse_add_card"
+    assert "response_type" in text_out

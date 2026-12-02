@@ -42,7 +42,7 @@ configure_sentry()
 async def lifespan(_app: FastAPI):
     """Run the MCP session manager alongside the rest of the app.
 
-    FastMCP's streamable HTTP transport needs its `StreamableHTTPSessionManager`
+    MCPServer's streamable HTTP transport needs its `StreamableHTTPSessionManager`
     running inside an anyio task group for the lifetime of the host app —
     otherwise tool calls hang waiting for a stream that nobody is feeding.
     Mounting `mcp_app` as a sub-app is not enough on its own; the lifespan
@@ -97,7 +97,7 @@ app.include_router(reminders_routes.router)
 app.include_router(superadmin_routes.router)
 
 # MCP server (streamable HTTP transport). The mount's real route is
-# `/api/mcp/` (FastMCP's `streamable_http_path` is "/" in
+# `/api/mcp/` (the MCP app's `streamable_http_path` is "/" in
 # `pulse_api.mcp.server`, so not `/api/mcp/mcp`); a Mount never matches the
 # bare prefix, so `MCPEndpointMiddleware` serves the advertised `/api/mcp`
 # without a 307 redirect. nginx already proxies /api/* to FastAPI in prod, so
