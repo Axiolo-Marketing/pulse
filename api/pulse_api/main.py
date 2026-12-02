@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from pulse_api.config import settings
 from pulse_api.db import get_session
 from pulse_api.embed_cors import EmbedCORSMiddleware
+from pulse_api.mcp.endpoint import MCPEndpointMiddleware
 from pulse_api.mcp.oauth.routes import oauth_root_routes
 from pulse_api.mcp.server import lifespan as mcp_lifespan
 from pulse_api.mcp.server import mcp_app
@@ -77,6 +78,9 @@ app.add_middleware(
 # Client documents on other origins (see pulse_api/embed_cors.py). Added
 # after CORSMiddleware so it sits outside it and answers embed preflights.
 app.add_middleware(EmbedCORSMiddleware, origins=lambda: settings.embed_origins)
+# Outermost: rewrites exact `/api/mcp` to `/api/mcp/` so everything downstream
+# (rate limiter, 5xx logger, router) sees the canonical path.
+app.add_middleware(MCPEndpointMiddleware)
 
 app.include_router(auth_routes.router)
 app.include_router(oauth_routes.router)
@@ -92,10 +96,11 @@ app.include_router(invites_routes.router)
 app.include_router(reminders_routes.router)
 app.include_router(superadmin_routes.router)
 
-# MCP server (streamable HTTP transport) — single endpoint at /api/mcp.
-# FastMCP's `streamable_http_path` is set to "/" in `pulse_api.mcp.server`
-# so the sub-app's only route resolves at the mount point, not at
-# `/api/mcp/mcp`. nginx already proxies /api/* to FastAPI in prod, so
+# MCP server (streamable HTTP transport). The mount's real route is
+# `/api/mcp/` (FastMCP's `streamable_http_path` is "/" in
+# `pulse_api.mcp.server`, so not `/api/mcp/mcp`); a Mount never matches the
+# bare prefix, so `MCPEndpointMiddleware` serves the advertised `/api/mcp`
+# without a 307 redirect. nginx already proxies /api/* to FastAPI in prod, so
 # no separate proxy rule is needed.
 app.mount("/api/mcp", mcp_app)
 

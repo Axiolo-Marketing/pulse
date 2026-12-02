@@ -201,8 +201,8 @@ mcp = FastMCP(
     json_response=True,
     # FastMCP defaults its route to "/mcp" inside the streamable_http_app.
     # We mount the whole sub-app at "/api/mcp" so collapsing this to "/"
-    # gives the final URL `/api/mcp` (not `/api/mcp/mcp`). One endpoint,
-    # no version suffix — matches the plan.
+    # gives the real route `/api/mcp/` (not `/api/mcp/mcp`); the advertised
+    # `/api/mcp` is rewritten to it by `MCPEndpointMiddleware`.
     streamable_http_path="/",
     # Resource-server mode: validate every bearer token through `verifier`
     # (API key OR OAuth grant). Passing `auth` (but NOT auth_server_provider)

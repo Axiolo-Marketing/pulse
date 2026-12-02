@@ -26,9 +26,9 @@ Test infra notes:
   • Tools open admin DB sessions via `_open_admin_session`. We monkeypatch
     it to bind through the test's rolled-back connection so mutations are
     visible to the test's `db` session AND wiped at teardown.
-  • The streamable HTTP route lives at `/api/mcp/` (trailing slash — the
-    mount point + the empty-path inner route; httpx's
-    `follow_redirects=True` would also work for `/api/mcp`).
+  • The streamable HTTP route lives at `/api/mcp/` (the mount point + the
+    inner "/" route); `MCPEndpointMiddleware` serves the advertised
+    `/api/mcp` directly, without a redirect.
 """
 from __future__ import annotations
 
@@ -50,6 +50,7 @@ from sqlalchemy.ext.asyncio import (
 
 from pulse_api.auth.api_keys import generate_key, hash_key, prefix_of
 from pulse_api.config import settings
+from pulse_api.mcp import endpoint as mcp_endpoint
 from pulse_api.mcp import server as mcp_server
 
 
@@ -211,6 +212,8 @@ async def _mcp_post(
     params: dict[str, Any] | None = None,
     *,
     api_key: str | None = None,
+    path: str = MCP_PATH,
+    extra_headers: dict[str, str] | None = None,
 ):
     """POST a JSON-RPC call and return the raw httpx response.
 
@@ -221,6 +224,7 @@ async def _mcp_post(
     headers = dict(MCP_HEADERS)
     if api_key is not None:
         headers["Authorization"] = f"Bearer {api_key}"
+    headers.update(extra_headers or {})
     body: dict[str, Any] = {
         "jsonrpc": "2.0",
         "id": str(uuid.uuid4()),
@@ -228,7 +232,7 @@ async def _mcp_post(
     }
     if params is not None:
         body["params"] = params
-    return await mcp_client.post(MCP_PATH, json=body, headers=headers)
+    return await mcp_client.post(path, json=body, headers=headers)
 
 
 async def _mcp_call(
@@ -237,8 +241,9 @@ async def _mcp_call(
     params: dict[str, Any] | None = None,
     *,
     api_key: str | None = None,
+    path: str = MCP_PATH,
 ) -> dict[str, Any]:
-    r = await _mcp_post(mcp_client, method, params, api_key=api_key)
+    r = await _mcp_post(mcp_client, method, params, api_key=api_key, path=path)
     assert r.status_code == 200, f"unexpected status {r.status_code}: {r.text}"
     return r.json()
 
@@ -452,18 +457,77 @@ async def test_mcp_select_card_requires_options(
     assert cleared["result"].get("isError") is True
 
 
+# 2b. The advertised `/api/mcp` (no slash) is served directly, not redirected.
+@pytest.mark.parametrize("path", ["/api/mcp", "/api/mcp/"])
+async def test_endpoint_served_at_both_paths_without_redirect(
+    mcp_client: AsyncClient,
+    db: AsyncSession,
+    seed_admin_user: dict[str, str],
+    path: str,
+) -> None:
+    raw = await _insert_admin_key(
+        db, user_id=seed_admin_user["id"], org_id=seed_admin_user["org_id"]
+    )
+    resp = await _mcp_post(mcp_client, "tools/list", api_key=raw, path=path)
+    assert resp.status_code == 200, resp.status_code
+    names = sorted(t["name"] for t in resp.json()["result"]["tools"])
+    reference = await _mcp_call(mcp_client, "tools/list", api_key=raw)
+    assert names == sorted(t["name"] for t in reference["result"]["tools"])
+
+
+# 2c. 400s from the endpoint emit one `mcp.bad_request` diagnostic event.
+async def test_bad_request_logged_once_and_ok_not_logged(
+    mcp_client: AsyncClient,
+    db: AsyncSession,
+    seed_admin_user: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events: list[tuple[str, dict[str, Any]]] = []
+
+    class _Recorder:
+        def info(self, event: str, **kw: Any) -> None:
+            events.append((event, kw))
+
+    monkeypatch.setattr(mcp_endpoint, "log", _Recorder())
+    raw = await _insert_admin_key(
+        db, user_id=seed_admin_user["id"], org_id=seed_admin_user["org_id"]
+    )
+
+    ok = await _mcp_post(mcp_client, "tools/list", api_key=raw, path="/api/mcp")
+    assert ok.status_code == 200
+    assert events == []
+
+    bad = await _mcp_post(
+        mcp_client,
+        "tools/list",
+        api_key=raw,
+        path="/api/mcp",
+        extra_headers={"MCP-Protocol-Version": "2026-07-28"},
+    )
+    assert bad.status_code == 400
+    assert len(events) == 1
+    name, kw = events[0]
+    assert name == "mcp.bad_request"
+    assert kw["protocol_version"] == "2026-07-28"
+    assert kw["method"] == "POST"
+    assert "Unsupported protocol version" in kw["detail"]
+
+
 # 3. Missing Authorization header → HTTP 401 (RequireAuthMiddleware).
 #    RS-mode validates the bearer at the HTTP layer, so an unauthenticated
 #    call never reaches a tool body — it's rejected with 401 +
 #    WWW-Authenticate, the discovery trigger Claude Desktop relies on.
+@pytest.mark.parametrize("path", ["/api/mcp", "/api/mcp/"])
 async def test_missing_authorization_returns_401(
     mcp_client: AsyncClient,
+    path: str,
 ) -> None:
     resp = await _mcp_post(
         mcp_client,
         "tools/call",
         _tool_call_payload("pulse_list_engagements", {}),
         api_key=None,
+        path=path,
     )
     assert resp.status_code == 401
     www = resp.headers.get("www-authenticate", "")
