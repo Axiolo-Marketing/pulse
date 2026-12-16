@@ -16,7 +16,7 @@ Usage:
     python3 tools/apply-deck.py deck.md --dry-run        # parse + validate only
     python3 tools/apply-deck.py deck.md --base-url http://localhost:14321
 
-Defaults to the production portal (https://pulse.axiolo.com). Zero third-party
+Defaults to the production portal (https://pulsecheck.ing). Zero third-party
 dependencies — stdlib only.
 """
 from __future__ import annotations
@@ -30,7 +30,7 @@ import sys
 import urllib.error
 import urllib.request
 
-DEFAULT_BASE_URL = "https://pulse.axiolo.com"
+DEFAULT_BASE_URL = "https://pulsecheck.ing"
 
 # Must match CreateCardRequest.response_type in api/pulse_api/routes/admin_api.py
 RESPONSE_TYPES = (

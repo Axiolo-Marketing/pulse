@@ -38,7 +38,8 @@ only the pieces that require credentials, DNS, or intentional global config:
 
 ```bash
 # 1. Point DNS before the first TLS run.
-#    pulse.axiolo.com -> 40.160.142.16
+#    pulsecheck.ing -> 40.160.142.16   (preflight fails if it does not resolve)
+#    pulse.axiolo.com -> 40.160.142.16 (legacy, already in place)
 
 # 2. If Python 3.13 is not available from the host's configured apt repos,
 #    install it deliberately before running the playbook. The playbook will
@@ -56,6 +57,39 @@ ls -l ~/.ssh/github_deploy_key
 #    If a different path is preferred, override pulse_deploy_key_path in
 #    group_vars/all.yml.
 ```
+
+## Domain move (pulse.axiolo.com to pulsecheck.ing)
+
+`pulse_domain` is the main domain. Earlier domains go in `pulse_legacy_domains`,
+and each keeps its own certificate and nginx server blocks.
+
+- On a legacy domain, `/api/` and the OAuth root endpoints (`/token`,
+  `/authorize`, `/register`, `/revoke`, `/.well-known/oauth-*`) are still
+  proxied to the backend, because existing MCP connectors, embedded
+  `pulse-blocks.js` scripts and API-key scripts are bound to that host and
+  cannot follow a redirect. `/embed/` is also served directly, so a client
+  page whose CSP allows only the legacy host still loads the script. Every
+  other request gets a 301 to the main domain (query string kept). Until the
+  main domain has a certificate, the legacy domain keeps serving the full
+  site instead, so the first deploy never redirects visitors to a host
+  without TLS.
+- The backend reads `LEGACY_BASE_URLS` (rendered from `pulse_legacy_domains`)
+  so tokens bound to `https://<legacy>/api/mcp` stay valid and MCP accepts the
+  legacy Host header.
+- Discovery is not per host: the OAuth metadata and the 401 challenge name the
+  main domain even when fetched from a legacy one. Existing Claude connectors
+  are unaffected, because Claude refreshes straight at the `/token` URL it
+  stored (14 days of logs before the move: 329 refreshes, no discovery
+  requests). A client that re-runs discovery against a legacy URL will see a
+  resource/issuer mismatch. The fix is to remove that connector and add
+  `https://pulsecheck.ing/api/mcp` instead.
+- Register `https://pulsecheck.ing/api/auth/google/callback` (the
+  value of `pulse_google_redirect_uri`) as an authorized redirect URI in the Google OAuth client, and update the Microsoft
+  one if that is enabled. Keep the old URI registered.
+- Cloudflare: create the DNS record for `pulsecheck.ing` first, set SSL/TLS mode
+  to Full (strict), and keep "Always Use HTTPS" off until the first certificate
+  is issued (renewals work either way, since the HTTPS blocks also serve the
+  ACME webroot).
 
 ## Configuring
 
@@ -95,8 +129,8 @@ via [Resend](https://resend.com)'s HTTPS API. Setup:
 1. **Sending domain.** `pulse_email_from` defaults to
    `Pulse <pulse@notifications.axiolo.com>`, reusing the already-verified
    `notifications.axiolo.com` domain — Resend authorizes any mailbox on a
-   verified domain, so no new DNS is needed. To send from a `pulse.axiolo.com`
-   address instead, first add `pulse.axiolo.com` as a **separate** Resend domain
+   verified domain, so no new DNS is needed. To send from a `pulsecheck.ing`
+   address instead, first add `pulsecheck.ing` as a **separate** Resend domain
    and publish the SPF/DKIM records it shows you (subject to your plan's domain
    limit). For a quick local test before any domain is verified, send from
    Resend's sandbox sender `onboarding@resend.dev` to your own Resend-account

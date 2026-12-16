@@ -20,8 +20,11 @@
   roles:
     - role: preflight        # installs/validates host prerequisites, copies the deploy key, then creates Pulse-owned paths
     - role: postgres-pulse   # creates pulse DB + roles inside the existing Postgres
+    # Certs come before backend/frontend so a failed certbot run (e.g. DNS for
+    # a new pulse_domain not ready) stops the play while the backend still
+    # points at the old domain, which keeps serving the full site.
+    - role: nginx-site       # first pass: HTTP-only for any domain whose TLS cert does not exist yet
+    - role: tls              # requests missing certs via webroot; nginx stays online for other apps
     - role: backend          # git pull → /opt/pulse/source, venv at /opt/pulse/venv, systemd unit, .env
     - role: frontend         # npm ci + npm run build inside /opt/pulse/source — nginx serves dist/ via the /var/www/pulse symlink
-    - role: nginx-site       # first pass: HTTP-only if the TLS cert does not exist yet
-    - role: tls              # requests cert via webroot; nginx stays online for other apps
     - role: nginx-site       # second pass: promotes to HTTPS once the cert exists

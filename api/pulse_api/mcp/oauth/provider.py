@@ -467,7 +467,8 @@ class PulseOAuthProvider(
         """Resolve an opaque access token to an ``AccessToken``, or None.
 
         Rejects tokens that are unknown, revoked, expired, or bound to a
-        different resource than ``settings.mcp_resource_url``. On success
+        a resource outside ``settings.mcp_accepted_resources`` (the current MCP
+        URL plus those of any legacy hosts). On success
         bumps ``last_used_at`` best-effort and returns the token with the
         granting org in ``claims["org_id"]``.
 
@@ -491,10 +492,11 @@ class PulseOAuthProvider(
                 return None
             if as_naive_utc(grant.access_expires_at) < utcnow_naive():
                 return None
-            # RFC 8707 audience binding: only grants bound to THIS resource
-            # are accepted. A NULL resource is not a wildcard — it is
-            # rejected (every grant is bound to mcp_resource_url at issue).
-            if grant.resource != settings.mcp_resource_url:
+            # RFC 8707 audience binding: only grants bound to this resource
+            # (or to a legacy host's MCP URL, for connectors authorized
+            # before a domain move) are accepted. A NULL resource is not a
+            # wildcard — it is rejected.
+            if grant.resource not in settings.mcp_accepted_resources:
                 return None
 
             await oauth_repo.touch_last_used(session, grant.id)

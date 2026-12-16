@@ -2,10 +2,13 @@
 # webroot. nginx stays online, and the system's existing renewal timer picks
 # up the new cert automatically.
 
-- name: Check whether a cert for {{ pulse_domain }} already exists
+# One cert lineage per domain (main + legacy). An existing legacy cert is
+# reused as-is and keeps renewing on its own.
+- name: Check which Pulse domains already have a cert
   ansible.builtin.stat:
-    path: "/etc/letsencrypt/live/{{ pulse_domain }}/fullchain.pem"
-  register: cert_check
+    path: "/etc/letsencrypt/live/{{ item }}/fullchain.pem"
+  loop: "{{ [pulse_domain] + (pulse_legacy_domains | default([])) }}"
+  register: cert_checks
 
 - name: Ensure the webroot for ACME challenges exists
   ansible.builtin.file:
@@ -23,22 +26,25 @@
     group: www-data
     mode: "0755"
 
-- name: Request cert via certbot (--webroot)
+- name: Request a cert per domain via certbot (--webroot)
   ansible.builtin.command:
     cmd: >
       certbot certonly --webroot
         --webroot-path /var/www/letsencrypt
-        --domain {{ pulse_domain }}
+        --domain {{ item.item }}
         --non-interactive
         --agree-tos
         --email {{ pulse_admin_email }}
         --keep-until-expiring
-  when: not cert_check.stat.exists
+  loop: "{{ cert_checks.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  when: not item.stat.exists
   register: certbot_run
   changed_when: "'Successfully received certificate' in certbot_run.stdout"
 
-- name: Reload nginx so the new cert is loaded
+- name: Reload nginx so the new certs are loaded
   ansible.builtin.systemd:
     name: nginx
     state: reloaded
-  when: certbot_run.changed | default(false)
+  when: certbot_run.results | default([]) | selectattr('changed', 'defined') | selectattr('changed') | list | length > 0

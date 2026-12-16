@@ -179,7 +179,7 @@ Client config (Claude Code / claude.ai), production:
 {
   "mcpServers": {
     "pulse": {
-      "url": "https://pulse.axiolo.com/api/mcp/",
+      "url": "https://pulsecheck.ing/api/mcp/",
       "headers": { "Authorization": "Bearer pulse_<key>" }
     }
   }
@@ -194,9 +194,10 @@ Design notes for the whole API-keys + MCP feature live at `~/.claude/plans/piped
 
 Claude Desktop's connector flow speaks OAuth 2.1, not a static bearer key, so the MCP endpoint is **also** a first-party OAuth **authorization + resource server** (Anthropic `mcp` SDK's `OAuthAuthorizationServerProvider`). The two credential shapes — `pulse_<key>` and an OAuth access token — converge in one `PulseTokenVerifier` and both yield an `AccessToken` carrying `claims["org_id"]`, so the tool layer is unchanged.
 
-- **Connect**: Claude Desktop → Settings → Connectors → Add custom connector → URL `https://pulse.axiolo.com/api/mcp`. Leave OAuth Client ID/Secret blank — Claude self-registers via Dynamic Client Registration (RFC 7591).
+- **Connect**: Claude Desktop → Settings → Connectors → Add custom connector → URL `https://pulsecheck.ing/api/mcp`. Leave OAuth Client ID/Secret blank — Claude self-registers via Dynamic Client Registration (RFC 7591).
 - **Flow**: unauthenticated `/api/mcp/` → `401` + `WWW-Authenticate: … resource_metadata=…` → Claude fetches the PRM + AS metadata, registers (DCR), opens `/authorize` in the browser → Pulse **consent page** (reuses the `/admin` session — sign in if needed; multi-org operators pick the org) → Approve → auth code → `/token` (PKCE S256) → audience-bound access + refresh tokens → connected.
-- **Endpoints live at the domain ROOT** (issuer = `frontend_base_url`, i.e. `https://pulse.axiolo.com`), NOT under `/api/`: `/.well-known/oauth-authorization-server`, `/.well-known/oauth-protected-resource/api/mcp`, `/authorize`, `/authorize/consent`, `/token`, `/register`, `/revoke`. nginx proxies these to the backend via `^~`/`=` `location` blocks in Pulse's own site file (they outrank the `~ /\.` dotfile-deny so `.well-known` isn't blocked).
+- **Endpoints live at the domain ROOT** (issuer = `frontend_base_url`, i.e. `https://pulsecheck.ing`), NOT under `/api/`: `/.well-known/oauth-authorization-server`, `/.well-known/oauth-protected-resource/api/mcp`, `/authorize`, `/authorize/consent`, `/token`, `/register`, `/revoke`. nginx proxies these to the backend via `^~`/`=` `location` blocks in Pulse's own site file (they outrank the `~ /\.` dotfile-deny so `.well-known` isn't blocked).
+- **Legacy domain**: `pulse.axiolo.com` (the earlier domain) still serves `/api/` + the OAuth endpoints for existing connectors (grants bound to `https://pulse.axiolo.com/api/mcp`; `LEGACY_BASE_URLS` → `settings.mcp_accepted_resources`, and the MCP Host allowlist), serves `/embed/` directly, and 301-redirects every other request to `pulsecheck.ing`. Discovery is not per host (metadata and the 401 challenge always name `pulsecheck.ing`): Claude refreshes straight at its stored `/token` URL so existing connectors are fine, but a connector that re-runs discovery against the old URL must be re-added at the new one.
 - **Token model**: opaque, SHA-256-hashed + 8-char prefix like API keys (instant revocation via `revoked_at`), bound to `(user, org, client)` and audience-bound to `mcp_resource_url`. Access 1h, refresh 30d (both rotated on refresh). Org membership is re-checked on every call — a removed member loses access immediately, not at token expiry.
 - **Scope**: a single `mcp` scope grants the same admin tool surface an API key does, scoped to the chosen org. Tables `oauth_clients` / `oauth_authorization_codes` / `oauth_grants` (migration 0008, app-layer gated like `api_keys`, no RLS).
 - Code: `api/pulse_api/mcp/oauth/` (`provider.py`, `verifier.py`, `tokens.py`, `routes.py`) + the RS wiring in `mcp/server.py`. Source-of-truth plan: `~/.claude/plans/bright-purring-nygaard.md`.

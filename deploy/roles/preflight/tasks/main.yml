@@ -2,6 +2,25 @@
 # users and directories. Packages use apt state=present only: no upgrades, no
 # third-party repositories, and no edits to shared nginx/Postgres config.
 
+# First, before anything changes state: the main domain must resolve on the
+# VPS or certbot (webroot) cannot validate it later. Read-only, so it also
+# runs under --check.
+- name: Resolve the main domain {{ pulse_domain }} on the VPS
+  ansible.builtin.command: getent ahosts {{ pulse_domain }}
+  register: pulse_domain_dns
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Fail early when the main domain does not resolve
+  ansible.builtin.assert:
+    that: pulse_domain_dns.rc == 0
+    fail_msg: >-
+      {{ pulse_domain }} does not resolve from the VPS. Create its DNS record
+      (A/AAAA to this host, in Cloudflare) first, wait for it to propagate,
+      then re-run the deploy.
+    quiet: true
+
 - name: Install shared host prerequisites if missing
   ansible.builtin.apt:
     name:

@@ -66,10 +66,18 @@ class Settings(BaseSettings):
     # Issuer base URL for the OAuth authorization server mounted at the
     # domain root (discovery metadata, /authorize, /token, /register,
     # /revoke). Empty → fall back to ``frontend_base_url``. In prod both
-    # resolve to ``https://pulse.axiolo.com``. The resource identifier
+    # resolve to ``https://pulsecheck.ing``. The resource identifier
     # (audience) of issued access tokens is the MCP endpoint URL derived
     # from this via ``mcp_resource_url``.
     mcp_issuer_url: str = ""
+
+    # Earlier public origins of this deployment (e.g.
+    # ``https://pulse.axiolo.com`` after the move to ``pulsecheck.ing``),
+    # separated by commas and/or whitespace. Connectors authorized there
+    # hold grants bound to ``<legacy>/api/mcp`` and keep calling that host,
+    # so those audiences stay accepted (see ``mcp_accepted_resources``) and
+    # MCP's Host allowlist includes the legacy hosts.
+    legacy_base_urls: str = ""
 
     google_client_id: str = ""
     google_client_secret: str = ""
@@ -101,7 +109,7 @@ class Settings(BaseSettings):
     # is sent via Resend's HTTPS API. Empty `resend_api_key` keeps
     # `send_email` in log-only mode — the default for dev + tests, where no
     # real mail should leave the box. `email_from` must be an address on a
-    # Resend-verified domain, e.g. `Pulse <noreply@pulse.axiolo.com>`.
+    # Resend-verified domain, e.g. `Pulse <noreply@pulsecheck.ing>`.
     resend_api_key: str = ""
     email_from: str = ""
 
@@ -211,6 +219,29 @@ class Settings(BaseSettings):
         """
         base = self.mcp_issuer_url or self.frontend_base_url
         return base.rstrip("/")
+
+    @property
+    def legacy_bases(self) -> list[str]:
+        """Normalized ``legacy_base_urls``: split, stripped, no trailing ``/``.
+
+        Returns:
+            Legacy origins in the order given; empty entries dropped.
+        """
+        parts = self.legacy_base_urls.replace(",", " ").split()
+        return [p.rstrip("/") for p in parts if p.rstrip("/")]
+
+    @property
+    def mcp_accepted_resources(self) -> list[str]:
+        """Audiences accepted on access tokens: current plus legacy hosts.
+
+        Returns:
+            ``mcp_resource_url`` followed by ``<legacy base>/api/mcp`` for
+            each legacy base.
+        """
+        return [
+            self.mcp_resource_url,
+            *(f"{base}/api/mcp" for base in self.legacy_bases),
+        ]
 
     @property
     def mcp_resource_url(self) -> str:

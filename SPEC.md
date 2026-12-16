@@ -584,7 +584,7 @@ File-upload responses include 7-day signed URLs.
 | Dev orchestration | Docker Compose; `make dev` / `make test` / `make migrate` / `make seed-dev` |
 | Production hosting | Shared Debian VPS; nginx in front of `pulse-api.service` |
 | Production builds | `git pull` + `uv sync` + `npm ci && npm run build` on the VPS via Ansible |
-| Domain | `pulse.axiolo.com` (Axiolo tenant); single-domain w/ in-app org switcher for v3 (no per-tenant subdomains yet) |
+| Domain | `pulsecheck.ing` (Axiolo tenant; `pulse.axiolo.com` is legacy, see deploy/README.md); single-domain w/ in-app org switcher for v3 (no per-tenant subdomains yet) |
 
 ### Dependencies (backend, see `api/pyproject.toml`)
 
@@ -777,9 +777,10 @@ Not in v1, noted for context:
 
 ### 14.1 Production URL
 
-Not yet finalized. `pulse.axiolo.com` is under consideration. The Ansible
-deploy reads `pulse_domain` from `deploy/group_vars/all.yml` — change there
-once decided, then re-run `make deploy-apply`.
+`https://pulsecheck.ing`. The Ansible deploy reads `pulse_domain` from
+`deploy/group_vars/all.yml`. The former `pulse.axiolo.com` is listed in
+`pulse_legacy_domains`: it still serves `/api/` and the OAuth endpoints for
+existing connectors and redirects every other request.
 
 ### 14.2 Admin Authentication
 
@@ -830,7 +831,7 @@ No formal SLA. Tom owns the entire stack. Deploys when satisfied.
 > "Architecture" for the design.
 
 - Repo: Axiolo internal (final hosting location pending)
-- Domain: pending final selection (pulse.axiolo.com under consideration)
+- Domain: `pulsecheck.ing` (legacy: `pulse.axiolo.com`)
 
 ### 14.7 Token Format
 

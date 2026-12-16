@@ -1584,3 +1584,34 @@ async def test_add_card_response_type_enum_and_bad_value(
     text_out = resp["result"]["content"][0]["text"]
     assert text_out != "Error executing tool pulse_add_card"
     assert "response_type" in text_out
+
+
+@pytest.mark.parametrize(
+    ("frontend", "legacy", "expected", "absent"),
+    [
+        (
+            "https://pulsecheck.ing",
+            "https://pulse.axiolo.com, https://old.example:8443/",
+            ["pulsecheck.ing", "pulsecheck.ing:*", "pulse.axiolo.com",
+             "pulse.axiolo.com:*", "old.example", "old.example:8443"],
+            ["old.example:*"],
+        ),
+        ("https://pulsecheck.ing", "", ["pulsecheck.ing"], ["pulse.axiolo.com"]),
+        ("", "https://pulse.axiolo.com", ["pulse.axiolo.com"], ["pulsecheck.ing"]),
+    ],
+)
+def test_allowed_hosts_include_legacy_bases(
+    monkeypatch: pytest.MonkeyPatch,
+    frontend: str,
+    legacy: str,
+    expected: list[str],
+    absent: list[str],
+) -> None:
+    monkeypatch.setattr(settings, "frontend_base_url", frontend)
+    monkeypatch.setattr(settings, "legacy_base_urls", legacy)
+    hosts = mcp_server._allowed_hosts()
+    assert "localhost:*" in hosts
+    for h in expected:
+        assert h in hosts
+    for h in absent:
+        assert h not in hosts

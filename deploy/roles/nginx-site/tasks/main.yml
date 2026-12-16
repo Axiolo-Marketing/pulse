@@ -11,6 +11,17 @@
   ansible.builtin.set_fact:
     pulse_tls_enabled: "{{ pulse_tls_cert.stat.exists | bool }}"
 
+- name: Check whether each legacy domain has a TLS certificate
+  ansible.builtin.stat:
+    path: "/etc/letsencrypt/live/{{ item }}/fullchain.pem"
+  loop: "{{ pulse_legacy_domains | default([]) }}"
+  register: pulse_legacy_certs
+
+# domain -> bool, read by the template.
+- name: Set legacy TLS modes
+  ansible.builtin.set_fact:
+    pulse_legacy_tls: "{{ dict(pulse_legacy_certs.results | map(attribute='item') | zip(pulse_legacy_certs.results | map(attribute='stat.exists') | map('bool'))) }}"
+
 - name: Template the Pulse site config
   ansible.builtin.template:
     src: pulse-site.conf.j2

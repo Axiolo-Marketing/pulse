@@ -63,6 +63,8 @@
 
 # ── 2. Environment file (mode 0640 so only pulse user + group reads it) ──
 - name: Template /etc/pulse/pulse.env
+  # Renders vaulted secrets: never print this file's diff (deploy.sh --check runs --diff).
+  diff: false
   ansible.builtin.template:
     src: pulse.env.j2
     dest: "{{ pulse_env_file }}"
@@ -78,6 +80,8 @@
 # pgpass for the pre-migration snapshot below and the daily backup cron (§6).
 # Must land BEFORE the snapshot: on a fresh host it doesn't exist yet.
 - name: Drop pgpass for the Pulse DB snapshot + backup cron
+  # Renders vaulted secrets: never print this file's diff (deploy.sh --check runs --diff).
+  diff: false
   ansible.builtin.template:
     src: pulse.pgpass.j2
     dest: "{{ pulse_env_dir }}/pgpass"
@@ -182,6 +186,8 @@
 # ── 6. Backup cron (Pulse-scoped — separate file in /etc/cron.d so it
 # never collides with other apps' crontabs)
 - name: Drop /etc/cron.d/pulse-backup
+  # Renders vaulted secrets: never print this file's diff (deploy.sh --check runs --diff).
+  diff: false
   ansible.builtin.template:
     src: pulse-backup.cron.j2
     dest: /etc/cron.d/pulse-backup

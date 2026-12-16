@@ -21,7 +21,7 @@ export PULSE_ADMIN_PASSWORD='…'        # your operator login (must be email-ve
 # 1. Always dry-run first: parses + validates, makes zero network calls.
 python3 tools/apply-deck.py deck.md --dry-run
 
-# 2. Apply for real against production (https://pulse.axiolo.com by default).
+# 2. Apply for real against production (https://pulsecheck.ing by default).
 python3 tools/apply-deck.py deck.md
 
 # Options

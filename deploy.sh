@@ -205,7 +205,7 @@ main() {
             log_success "Deployment check completed successfully!"
         else
             log_success "Deployment completed successfully!"
-            log_info "Application should be available at: https://pulse.axiolo.com"
+            log_info "Application should be available at: https://pulsecheck.ing"
         fi
     else
         log_error "Deployment failed!"

@@ -2,7 +2,7 @@
  * Pulse page blocks — turn <pulse-question> / <pulse-grid> in any web page
  * into answer fields that save to Pulse with the respondent's private link.
  *
- *   <script src="https://pulse.axiolo.com/embed/pulse-blocks.js" defer></script>
+ *   <script src="https://pulsecheck.ing/embed/pulse-blocks.js" defer></script>
  *
  * The respondent opens the page with ?t=<token> (the link Pulse gives each
  * respondent). Answers autosave; the page shows "Saved". Without a token the

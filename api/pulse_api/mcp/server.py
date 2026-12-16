@@ -161,10 +161,27 @@ async def authenticate_request(ctx: Context) -> tuple[User, str]:
 
 # ── MCPServer instance ────────────────────────────────────────────────────
 
+def _hosts_for_url(base: str) -> list[str]:
+    """Host allowlist entries for one public base URL.
+
+    Returns the hostname, plus ``hostname:port`` when the URL names a port
+    or ``hostname:*`` when it does not. Empty for a blank/unparseable URL.
+    """
+    from urllib.parse import urlparse
+
+    parsed = urlparse(base) if base else None
+    if parsed is None or not parsed.hostname:
+        return []
+    suffix = str(parsed.port) if parsed.port else "*"
+    return [parsed.hostname, f"{parsed.hostname}:{suffix}"]
+
+
 # DNS-rebinding protection. MCPServer refuses requests whose Host header
 # isn't in this list (default is empty → everything rejected). We accept:
 #   • localhost variants for local dev (Docker maps 58000)
 #   • the frontend's canonical host derived from frontend_base_url
+#   • the host of every legacy_base_urls entry (earlier domains whose
+#     connectors still call in)
 #   • the test fake host "test" used by httpx ASGITransport
 # Production deploys override allowed hosts via env if needed.
 def _allowed_hosts() -> list[str]:
@@ -175,18 +192,8 @@ def _allowed_hosts() -> list[str]:
         "backend:*",  # in-cluster docker DNS
         "test",       # httpx ASGITransport's fake host in tests
     ]
-    base = app_settings.frontend_base_url
-    if base:
-        # Pull the host out of frontend_base_url so the in-cluster proxy
-        # path works without env overrides.
-        from urllib.parse import urlparse
-        parsed = urlparse(base)
-        if parsed.hostname:
-            hosts.append(parsed.hostname)
-            if parsed.port:
-                hosts.append(f"{parsed.hostname}:{parsed.port}")
-            else:
-                hosts.append(f"{parsed.hostname}:*")
+    for base in (app_settings.frontend_base_url, *app_settings.legacy_bases):
+        hosts.extend(_hosts_for_url(base))
     return hosts
 
 

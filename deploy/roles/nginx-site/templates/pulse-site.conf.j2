@@ -106,6 +106,67 @@ location = /revoke {
 }
 {% endmacro %}
 
+{#
+  TLS + request-size/compression settings shared by every 443 server block
+  (main and legacy). `domain` picks the cert lineage under letsencrypt/live.
+  Reusing `shared:SSL_pulse:10m` across server blocks is valid nginx as long
+  as the size matches.
+#}
+{% macro tls_and_limits(domain) %}
+ssl_certificate     /etc/letsencrypt/live/{{ domain }}/fullchain.pem;
+ssl_certificate_key /etc/letsencrypt/live/{{ domain }}/privkey.pem;
+ssl_protocols TLSv1.2 TLSv1.3;
+ssl_session_cache shared:SSL_pulse:10m;
+ssl_session_timeout 1d;
+ssl_session_tickets off;
+
+{{ security_headers() | trim }}
+
+# The body of POST /api/uploads has to fit through nginx before the
+# backend's MAX_UPLOAD_BYTES check fires.
+client_max_body_size {{ (pulse_max_upload_bytes / (1024 * 1024)) | round(0, 'ceil') | int }}m;
+client_body_timeout 120s;
+client_header_timeout 60s;
+
+gzip on;
+gzip_vary on;
+gzip_min_length 1024;
+gzip_comp_level 6;
+gzip_types
+    text/plain
+    text/css
+    text/xml
+    text/javascript
+    application/json
+    application/javascript
+    application/xml+rss
+    application/atom+xml
+    image/svg+xml;
+
+root {{ pulse_web_root }};
+index index.html;
+
+# ACME challenge on HTTPS too, so renewals still work when a CDN forces
+# the HTTP-01 request onto https.
+location ^~ /.well-known/acme-challenge/ {
+    root /var/www/letsencrypt;
+}
+{% endmacro %}
+
+{% macro dotfile_deny() %}
+location ~ /\. {
+    deny all;
+    access_log off;
+    log_not_found off;
+}
+
+location ~ ~$ {
+    deny all;
+    access_log off;
+    log_not_found off;
+}
+{% endmacro %}
+
 server {
     listen 80;
     listen [::]:80;
@@ -157,38 +218,7 @@ server {
     http2 on;
     server_name {{ pulse_domain }};
 
-    ssl_certificate     /etc/letsencrypt/live/{{ pulse_domain }}/fullchain.pem;
-    ssl_certificate_key /etc/letsencrypt/live/{{ pulse_domain }}/privkey.pem;
-    ssl_protocols TLSv1.2 TLSv1.3;
-    ssl_session_cache shared:SSL_pulse:10m;
-    ssl_session_timeout 1d;
-    ssl_session_tickets off;
-
-{{ security_headers() | trim | indent(4, true) }}
-
-    # The body of POST /api/uploads has to fit through nginx before the
-    # backend's MAX_UPLOAD_BYTES check fires.
-    client_max_body_size {{ (pulse_max_upload_bytes / (1024 * 1024)) | round(0, 'ceil') | int }}m;
-    client_body_timeout 120s;
-    client_header_timeout 60s;
-
-    gzip on;
-    gzip_vary on;
-    gzip_min_length 1024;
-    gzip_comp_level 6;
-    gzip_types
-        text/plain
-        text/css
-        text/xml
-        text/javascript
-        application/json
-        application/javascript
-        application/xml+rss
-        application/atom+xml
-        image/svg+xml;
-
-    root {{ pulse_web_root }};
-    index index.html;
+{{ tls_and_limits(pulse_domain) | trim | indent(4, true) }}
 
     # API → uvicorn on 127.0.0.1
     location /api/ {
@@ -213,3 +243,74 @@ server {
 {{ static_site_locations() | trim | indent(4, true) }}
 }
 {% endif %}
+
+{#
+  Legacy domains (earlier public hostnames). Existing MCP connectors, embedded
+  pulse-blocks.js scripts and API-key scripts are bound to these hosts and
+  cannot follow a redirect, so /api/ and the OAuth root endpoints stay
+  proxied. Everything else redirects to the main domain, but ONLY once the
+  main domain has a cert: otherwise (first deploy, before certbot has run)
+  the legacy domain keeps serving the full site exactly as before.
+#}
+{% for legacy in pulse_legacy_domains | default([]) %}
+{% set legacy_tls = (pulse_legacy_tls | default({})).get(legacy, false) | bool %}
+server {
+    listen 80;
+    listen [::]:80;
+    server_name {{ legacy }};
+
+    location ^~ /.well-known/acme-challenge/ {
+        root /var/www/letsencrypt;
+    }
+
+{% if legacy_tls %}
+    location / {
+        return 301 https://$host$request_uri;
+    }
+{% else %}
+    # No cert for this legacy domain yet: send visitors to the main domain.
+    location / {
+        return 301 https://{{ pulse_domain }}$request_uri;
+    }
+{% endif %}
+}
+
+{% if legacy_tls %}
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    http2 on;
+    server_name {{ legacy }};
+
+{{ tls_and_limits(legacy) | trim | indent(4, true) }}
+
+    location /api/ {
+{{ pulse_api_proxy() | trim | indent(8, true) }}
+    }
+
+{{ oauth_root_locations() | trim | indent(4, true) }}
+
+{% if pulse_tls_enabled | default(false) | bool %}
+    # Client pages load the page-blocks script from this host. Serve it here
+    # rather than redirect, so a page whose CSP allows only this host keeps
+    # loading it.
+    location ^~ /embed/ {
+        try_files $uri =404;
+        add_header Cache-Control "no-cache" always;
+{{ security_headers() | trim | indent(8, true) }}
+    }
+
+    # Pages move to the main domain; $request_uri keeps ?t= tokens.
+    location / {
+        return 301 https://{{ pulse_domain }}$request_uri;
+    }
+{% else %}
+    # Main domain has no cert yet: keep serving the site here (safety net).
+{{ dotfile_deny() | trim | indent(4, true) }}
+
+{{ static_site_locations() | trim | indent(4, true) }}
+{% endif %}
+}
+{% endif %}
+
+{% endfor %}

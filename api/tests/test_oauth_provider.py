@@ -556,3 +556,90 @@ async def test_verifier_rejects_garbage(
     assert await verifier.verify_token("not-a-real-token") is None
     # A pulse_-prefixed but unknown key also rejects.
     assert await verifier.verify_token(generate_key()) is None
+
+
+# ── legacy-domain audiences ────────────────────────────────────────────────
+
+LEGACY_BASE = "https://pulse.axiolo.com"
+NEW_BASE = "https://pulsecheck.ing"
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("", []),
+        ("   ", []),
+        (",,", []),
+        ("https://pulse.axiolo.com", ["https://pulse.axiolo.com"]),
+        ("https://pulse.axiolo.com/", ["https://pulse.axiolo.com"]),
+        (
+            "https://a.example, https://b.example/",
+            ["https://a.example", "https://b.example"],
+        ),
+        (
+            "https://a.example\n https://b.example ,",
+            ["https://a.example", "https://b.example"],
+        ),
+    ],
+)
+def test_legacy_bases_parsing(
+    monkeypatch: pytest.MonkeyPatch, raw: str, expected: list[str]
+) -> None:
+    monkeypatch.setattr(settings, "legacy_base_urls", raw)
+    assert settings.legacy_bases == expected
+    assert settings.mcp_accepted_resources == [
+        settings.mcp_resource_url,
+        *(f"{b}/api/mcp" for b in expected),
+    ]
+
+
+async def _grant_with_resource(
+    db: AsyncSession, seed: dict[str, str], resource: str | None
+) -> str:
+    import uuid as _uuid
+
+    access = oauth_tokens.new_opaque_token()
+    await oauth_repo.create_grant(
+        db,
+        access_prefix=oauth_tokens.prefix_of(access),
+        access_hash=oauth_tokens.hash_token(access),
+        access_expires_at=utcnow_naive() + timedelta(seconds=300),
+        refresh_prefix=None,
+        refresh_hash=None,
+        refresh_expires_at=None,
+        user_id=_uuid.UUID(seed["id"]),
+        org_id=_uuid.UUID(seed["org_id"]),
+        client_id="test-client",
+        scopes=["mcp"],
+        resource=resource,
+    )
+    await db.flush()
+    return access
+
+
+@pytest.mark.parametrize(
+    ("legacy_setting", "resource", "accepted"),
+    [
+        (LEGACY_BASE, f"{LEGACY_BASE}/api/mcp", True),
+        (f"{LEGACY_BASE}/", f"{LEGACY_BASE}/api/mcp", True),
+        (LEGACY_BASE, f"{NEW_BASE}/api/mcp", True),
+        ("", f"{LEGACY_BASE}/api/mcp", False),
+        (LEGACY_BASE, "https://evil.example.com/api/mcp", False),
+        (LEGACY_BASE, f"{LEGACY_BASE}/api/other", False),
+        (LEGACY_BASE, None, False),
+    ],
+)
+async def test_load_access_token_legacy_resources(
+    patched_oauth_sessions: None,
+    db: AsyncSession,
+    seed_admin_user: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    legacy_setting: str,
+    resource: str | None,
+    accepted: bool,
+) -> None:
+    monkeypatch.setattr(settings, "mcp_issuer_url", NEW_BASE)
+    monkeypatch.setattr(settings, "legacy_base_urls", legacy_setting)
+    access = await _grant_with_resource(db, seed_admin_user, resource)
+    result = await provider.load_access_token(access)
+    assert (result is not None) is accepted
