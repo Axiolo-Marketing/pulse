@@ -35,6 +35,7 @@
         --non-interactive
         --agree-tos
         --email {{ pulse_admin_email }}
+        {{ ('--account ' ~ pulse_letsencrypt_account) if pulse_letsencrypt_account | default('') else '' }}
         --keep-until-expiring
   loop: "{{ cert_checks.results }}"
   loop_control:

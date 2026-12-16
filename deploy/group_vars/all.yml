@@ -13,6 +13,11 @@ pulse_domain: pulsecheck.ing
 pulse_legacy_domains:
   - pulse.axiolo.com
 pulse_admin_email: ops@axiolo.com # Let's Encrypt registration only
+# The shared host has more than one Let's Encrypt account, and certbot will not
+# pick one non-interactively. Pin the account pulse.axiolo.com's cert already
+# uses (`account =` in /etc/letsencrypt/renewal/pulse.axiolo.com.conf). Leave
+# empty on a host with a single account.
+pulse_letsencrypt_account: cfa71910d4b7e4c058b556c581156c53
 
 # ── Paths Pulse owns (Ansible never touches anything outside these) ──────
 pulse_user: pulse
