@@ -12,6 +12,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 
+import { GoogleSignInButton } from "@/components/auth/GoogleSignInButton";
 import { readReturnTo, stashReturnTo } from "@/lib/return-to";
 import { useOAuthProviders } from "@/lib/providers";
 
@@ -64,13 +65,7 @@ export function LoginView({
           <>
             <div className="flex flex-col gap-2">
               {providers.google ? (
-                <Button
-                  variant="outline"
-                  type="button"
-                  onClick={() => startOAuth("google")}
-                >
-                  Continue with Google
-                </Button>
+                <GoogleSignInButton onClick={() => startOAuth("google")} />
               ) : null}
               {providers.microsoft ? (
                 <Button

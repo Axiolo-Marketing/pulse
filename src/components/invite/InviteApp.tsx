@@ -8,11 +8,8 @@ import {
   TriangleAlert,
 } from "lucide-react";
 
-import {
-  ApiError,
-  invitesApi,
-  type InviteMetadata,
-} from "@/lib/api";
+import { ApiError, invitesApi, type InviteMetadata } from "@/lib/api";
+import { GoogleSignInButton } from "@/components/auth/GoogleSignInButton";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -23,7 +20,6 @@ import {
 } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-
 
 import { adminBaseHref } from "@/lib/admin-url";
 import { useOAuthProviders } from "@/lib/providers";
@@ -111,7 +107,11 @@ const TERMINALS: Record<TerminalKind, TerminalView> = {
   },
 };
 
-function CardShell({ children }: { children: React.ReactNode }): React.ReactElement {
+function CardShell({
+  children,
+}: {
+  children: React.ReactNode;
+}): React.ReactElement {
   return (
     <main className="flex flex-1 items-center justify-center p-5">
       <Card className="w-full max-w-md" data-testid="invite-card">
@@ -181,7 +181,10 @@ function PendingCard({
     setError(null);
     setOauthBusy(provider);
     try {
-      const { redirect_url } = await invitesApi.acceptWithOAuth(token, provider);
+      const { redirect_url } = await invitesApi.acceptWithOAuth(
+        token,
+        provider,
+      );
       window.location.assign(redirect_url);
     } catch (err) {
       setError(
@@ -239,17 +242,11 @@ function PendingCard({
       </CardHeader>
       <CardContent className="flex flex-col gap-4 p-7 pt-0 sm:p-8 sm:pt-0">
         <div className="flex flex-col gap-2">
-          <Button
-            variant="outline"
-            type="button"
-            disabled={busy}
+          <GoogleSignInButton
             onClick={() => startOAuth("google")}
-          >
-            {oauthBusy === "google" && (
-              <LoaderCircle className="animate-spin" aria-hidden="true" />
-            )}
-            Continue with Google
-          </Button>
+            disabled={busy}
+            busy={oauthBusy === "google"}
+          />
           {providers.microsoft ? (
             <Button
               variant="outline"
