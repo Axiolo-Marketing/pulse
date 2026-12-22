@@ -9,7 +9,7 @@ import tailwindcss from "@tailwindcss/vite";
 // `site: "https://<the-domain>"` here so Astro can build absolute URLs into
 // sitemap.xml and Open Graph tags.
 //
-// React + Tailwind v4 power the UI (see ~/.claude/plans/yes-i-want-to-kind-pearl.md).
+// React + Tailwind v4 power the UI.
 // Output stays `static`: the UI ships as React islands (`client:only="react"`) hydrated
 // on the client, so nginx keeps serving pre-built files with no Node runtime.
 export default defineConfig({

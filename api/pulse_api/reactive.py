@@ -4,9 +4,8 @@ When a respondent corrects a `confirm-edit` card (`{confirmed: false,
 correction: "<text>"}`), this module decides whether the correction is
 ambiguous/incomplete/contradictory enough to warrant a short follow-up, and
 — if so — inserts up to `settings.reactive_max_cards_per_generation`
-recipient-scoped cards into that respondent's deck live. See
-``~/.claude/plans/when-a-respondent-makes-virtual-pelican.md`` for the full
-design (product decisions, gate chain, security notes).
+recipient-scoped cards into that respondent's deck live. SPEC §15 is the
+product spec.
 
 Three feature gates, all default-off, all re-checked with fresh reads at
 generation time (never trusted from the cheap route-level `is_candidate`

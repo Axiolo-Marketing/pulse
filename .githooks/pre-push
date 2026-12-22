@@ -1,6 +1,6 @@
 #!/bin/sh
 # Local pre-push gate — the substitute for CI (we don't run CI; see
-# deploy/README.md and ~/.claude/plans/yes-i-want-to-kind-pearl.md).
+# deploy/README.md).
 #
 # Runs lint, typecheck, unit tests, and the production build in the frontend
 # container, PLUS the backend test suite (with its 80% coverage gate) and

@@ -1,8 +1,9 @@
 """Local-disk file storage for uploads.
 
-Path convention: `{engagement_id}/{card_id}/{uuid}-{sanitized-filename}`
-under `settings.upload_dir`. The engagement_id segment is the trust
-boundary — a caller must NEVER produce a path with another engagement's
+Path convention:
+`{engagement_id}/{recipient_id}/{card_id}/{uuid}-{sanitized-filename}` under
+`settings.upload_dir`. The `{engagement_id}/{recipient_id}` prefix is the trust
+boundary — a caller must NEVER produce a path with another respondent's
 prefix, and every read/write reconstructs that prefix from authenticated
 state, not from the wire body.
 

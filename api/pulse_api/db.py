@@ -10,13 +10,13 @@ Four engines, one per Postgres role:
   so the helper functions resolve to the right ``engagement_id``. The
   same session ALSO sets ``pulse.org_id`` from the resolved engagement's
   row so any cross-table reads stay tenant-scoped.
-- ``admin_engine`` connects as ``pulse_admin`` (BYPASSRLS). Reserved for
-  ``/api/superadmin/*`` and migrations after PR 2 lands; PR 1's admin
-  routes still use it.
-- ``member_engine`` connects as ``pulse_member`` (no BYPASSRLS). PR 2
-  swaps every ``/api/admin/*`` route over to this engine via
-  ``get_member_session(org_id)``. PR 1 only wires the factory — no
-  callers yet — so the production data path is unchanged.
+- ``admin_engine`` connects as ``pulse_admin`` (BYPASSRLS). For
+  ``/api/superadmin/*``, sign-in / invite / OAuth lookups that cross orgs,
+  background jobs, and shared answers in the embed API. Callers must filter
+  by org or engagement themselves.
+- ``member_engine`` connects as ``pulse_member`` (no BYPASSRLS). RLS
+  applies. ``/api/admin/*`` routes use it with ``pulse.org_id`` set to the
+  active org.
 """
 from collections.abc import AsyncIterator
 

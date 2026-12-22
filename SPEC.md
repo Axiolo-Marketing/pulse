@@ -10,8 +10,7 @@
 > of consulting orgs can sign in, each with their own clients, cards, uploads,
 > API keys, members, invites, and audit log. The role-flip / RLS pattern remains
 > the multi-tenant backstop (see §6 and `CLAUDE.md`). Axiolo is now just the
-> first org. See `~/.claude/plans/let-s-plan-on-makding-mossy-orbit.md` for the
-> migration's design notes.
+> first org.
 
 ---
 

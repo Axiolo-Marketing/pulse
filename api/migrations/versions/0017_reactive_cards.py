@@ -5,8 +5,7 @@ Revises: 0016
 Create Date: 2026-07-13
 
 Lays the schema groundwork for LLM-generated follow-up cards (PR 1 of the
-"reactive cards" feature — see
-``~/.claude/plans/when-a-respondent-makes-virtual-pelican.md``). This
+"reactive cards" feature — see SPEC §15). This
 migration adds no behaviour on its own: nothing writes AI-sourced cards
 yet (that's the generation engine, PR 2). It only:
 
